@@ -2838,19 +2838,33 @@ export async function createStripeAccountLink({
     return_url: returnUrl,
   };
 
-  const response = await fetch("https://api.stripe.com/v2/core/account_links", {
-    method: "POST",
-    headers: stripeHeaders(apiKey, "json", STRIPE_ACCOUNTS_V2_API_VERSION),
-    body: JSON.stringify({
-      account: connectedAccountId,
-      use_case: {
-        type: accountLinkUseCase,
-        [accountLinkUseCase]: accountLinkOptions,
-      },
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const json = await response.json().catch(() => null) as { url?: string; error?: { message?: string } } | null;
+  async function requestAccountLink(useCase: typeof accountLinkUseCase) {
+    const response = await fetch("https://api.stripe.com/v2/core/account_links", {
+      method: "POST",
+      headers: stripeHeaders(apiKey, "json", STRIPE_ACCOUNTS_V2_API_VERSION),
+      body: JSON.stringify({
+        account: connectedAccountId,
+        use_case: {
+          type: useCase,
+          [useCase]: accountLinkOptions,
+        },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const json = await response.json().catch(() => null) as { url?: string; error?: { message?: string } } | null;
+    return { response, json };
+  }
+
+  let { response, json } = await requestAccountLink(accountLinkUseCase);
+  // Some Stripe-managed accounts can only resume through onboarding, even
+  // after details have been submitted. Retry only that explicit rejection.
+  if (
+    accountLinkUseCase === "account_update" &&
+    response.status === 400 &&
+    /cannot create `account_update` type Account Links for this account[.\s]+Valid types for this account are \["account_onboarding"\]/i.test(json?.error?.message || "")
+  ) {
+    ({ response, json } = await requestAccountLink("account_onboarding"));
+  }
 
   if (!response.ok || !json?.url) {
     return {

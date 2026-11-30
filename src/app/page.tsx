@@ -306,6 +306,9 @@ export default function Home() {
                 <Link href="/support" className="inline-flex min-h-11 touch-manipulation items-center text-sm font-medium text-zinc-300 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
                   Support
                 </Link>
+                <Link href="/schedule" className="inline-flex min-h-11 touch-manipulation items-center text-sm font-medium text-zinc-300 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
+                  Schedule onboarding or support
+                </Link>
               </div>
               <Link href="/login" className="inline-flex min-h-11 touch-manipulation items-center gap-2 text-sm font-semibold text-amber-300 transition-colors hover:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300">
                 Sign In

@@ -12,6 +12,7 @@ const PUBLIC_SESSIONLESS_PATHS = new Set([
   "/privacy",
   "/resources",
   "/resources/director-training",
+  "/schedule",
   "/support",
   "/terms",
 ]);

@@ -32,6 +32,45 @@ export function keyboardPhaseTimeout(deadline, limit, now = Date.now()) {
   return Math.min(remaining, limit);
 }
 
+export function keyboardDestinationReady(list, destinations, simulator) {
+  const id = simulator.toUpperCase();
+  const booted = Object.values(list?.devices ?? {}).some(devices =>
+    Array.isArray(devices) && devices.some(device =>
+      device.udid?.toUpperCase() === id && device.isAvailable === true && device.state === "Booted"));
+  const eligible = destinations.split(/Ineligible destinations for/i)[0].split(/\r?\n/).some(line =>
+    /(?:^|[{,])\s*platform:\s*iOS Simulator\s*[,}]/i.test(line)
+      && line.split(/[,{}]/).some(field => field.match(/^\s*id:\s*([^\s,}]+)\s*$/i)?.[1]?.toUpperCase() === id));
+  return { booted, eligible };
+}
+
+async function waitForKeyboardDestination({ simulator, projectArgs, evidencePath, deadline }) {
+  const preflightDeadline = Date.now() + keyboardPhaseTimeout(deadline, 60_000);
+  const evidence = [];
+  const inspect = (command, args) => spawnSync(command, args, {
+    encoding: "utf8", timeout: keyboardPhaseTimeout(preflightDeadline, 15_000),
+    maxBuffer: 1024 * 1024,
+  });
+  do {
+    const sim = inspect("xcrun", ["simctl", "list", "devices", "available", "--json"]);
+    let list;
+    if (sim.status === 0) {
+      try { list = JSON.parse(sim.stdout); } catch { /* capture invalid-output status without propagating contents */ }
+    }
+    const xcode = Date.now() < preflightDeadline
+      ? inspect("xcodebuild", [...projectArgs, "-showdestinations"]) : null;
+    const state = keyboardDestinationReady(list, xcode?.status === 0 ? xcode.stdout : "", simulator);
+    evidence.push({ at: new Date().toISOString(), ...state, simctlExit: sim.status,
+      simctlError: sim.error?.code, simctlJson: Boolean(list), xcodeExit: xcode?.status,
+      xcodeError: xcode?.error?.code });
+    writeFileSync(path.join(evidencePath, "keyboard-destination.json"), JSON.stringify({ simulator, evidence }, null, 2));
+    if (state.booted && state.eligible) return;
+    const remaining = preflightDeadline - Date.now();
+    if (remaining <= 0) break;
+    await delay(Math.min(1_000, remaining));
+  } while (Date.now() < preflightDeadline);
+  throw new Error("Keyboard XCTest simulator never became booted and eligible for KeyboardQA; see keyboard-destination.json");
+}
+
 async function unusedLoopbackPort() {
   const reservation = createServer();
   await new Promise((resolve, reject) => { reservation.once("error", reject); reservation.listen(0, "127.0.0.1", resolve); });
@@ -170,13 +209,15 @@ export async function verifyIOSKeyboard({ role, simulator, simulatorApp, buildRo
       await delay(1000);
     }
     await new Promise((resolve, reject) => { proxy.once("error", reject); proxy.listen(proxyPort, "127.0.0.1", resolve); });
+    const projectArgs = ["-project", path.join(root, "KeyboardQA.xcodeproj"), "-scheme", "KeyboardQA"];
+    await waitForKeyboardDestination({ simulator, projectArgs, evidencePath, deadline: keyboardDeadline });
     console.log(`Running ${role} keyboard XCTest`);
     const testTimeout = keyboardPhaseTimeout(keyboardDeadline, 15 * 60 * 1000);
     const log = openSync(path.join(evidencePath, "keyboard-xctest.log"), "w");
     try {
       // Async child keeps the loopback proxy responsive while XCTest drives UI.
       await new Promise((resolve, reject) => {
-        const test = spawn("xcodebuild", ["-project", path.join(root, "KeyboardQA.xcodeproj"), "-scheme", "KeyboardQA", "-destination", `platform=iOS Simulator,id=${simulator}`, "-derivedDataPath", path.join(root, "DerivedData"), "-resultBundlePath", path.join(evidencePath, "keyboard.xcresult"), "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO", "test"], { stdio: ["ignore", log, log] });
+        const test = spawn("xcodebuild", [...projectArgs, "-destination", `platform=iOS Simulator,id=${simulator}`, "-derivedDataPath", path.join(root, "DerivedData"), "-resultBundlePath", path.join(evidencePath, "keyboard.xcresult"), "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO", "test"], { stdio: ["ignore", log, log] });
         let timedOut = false;
         let forceKill;
         const timer = setTimeout(() => {

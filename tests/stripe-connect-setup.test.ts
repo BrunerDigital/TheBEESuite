@@ -508,7 +508,7 @@ test("Stripe payout bank changes send Full Dashboard schools to Stripe sign in",
 
     assert.equal(result.ok, true);
     assert.equal(result.mode, "dashboard");
-    assert.equal(result.url, "https://dashboard.stripe.com/settings/payouts");
+    assert.equal(result.url, "https://dashboard.stripe.com/acct_123/settings/payouts");
     assert.equal(fetchCalled, false);
   } finally {
     globalThis.fetch = originalFetch;

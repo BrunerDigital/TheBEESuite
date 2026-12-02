@@ -75,7 +75,7 @@ test("BEE Suite payout link authenticates, authorizes the school, and creates th
   assert.match(route, /dashboardMode === "full"/);
   assert.match(route, /dashboardMode === "express"/);
   assert.match(route, /dashboardMode \|\| "unknown"/);
-  assert.match(route, /destination = "https:\/\/dashboard\.stripe\.com\/"/);
+  assert.match(route, /stripeFullDashboardUrl\(accountId\)/);
   assert.match(route, /Cache-Control[\s\S]*no-store/);
 });
 

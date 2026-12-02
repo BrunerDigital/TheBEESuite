@@ -14,6 +14,7 @@ import {
   isSecurePaymentUrl,
 } from "@/lib/payment-redirect-security";
 import { readStripeConnectAccountId } from "@/lib/stripe-connect-readiness";
+import { stripeFullDashboardUrl } from "@/lib/stripe-dashboard-links";
 import {
   calculateStripeSchoolProcessingFeeAmount,
   type StripeSchoolProcessingFeeCategory,
@@ -2930,6 +2931,7 @@ export async function createStripePayoutBankSelectionLink({
   const dashboardType = clean(dashboard).toLowerCase();
 
   if (dashboardType === "full") {
+    const dashboardUrl = stripeFullDashboardUrl(connectedAccountId, "payouts");
     const apiKey = await getStripeSecretKey({ tenantId, credentials });
     if (!apiKey) {
       return {
@@ -2940,7 +2942,7 @@ export async function createStripePayoutBankSelectionLink({
         mode: "onboarding",
       };
     }
-    if (!connectedAccountId.startsWith("acct_")) {
+    if (!dashboardUrl) {
       return {
         ok: false,
         configured: true,
@@ -2956,7 +2958,7 @@ export async function createStripePayoutBankSelectionLink({
         configured: true,
         provider: "stripe",
         id: connectedAccountId,
-        url: "https://dashboard.stripe.com/settings/payouts",
+        url: dashboardUrl,
         mode: "dashboard",
       };
     }

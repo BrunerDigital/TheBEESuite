@@ -7,6 +7,7 @@ import { getSecurePaymentAppBaseUrl } from "@/lib/payment-redirect-security";
 import { prisma } from "@/lib/prisma";
 import { withApiLogging } from "@/lib/request-response-logging";
 import { verifyStripeConnectAccountBinding } from "@/lib/stripe-connect-setup";
+import { stripeFullDashboardUrl } from "@/lib/stripe-dashboard-links";
 
 export const runtime = "nodejs";
 
@@ -81,7 +82,11 @@ async function GETHandler(request: NextRequest) {
   const dashboardMode = retrieved.account.dashboard;
   let destination: string;
   if (dashboardMode === "full") {
-    destination = "https://dashboard.stripe.com/";
+    const dashboardUrl = stripeFullDashboardUrl(accountId);
+    if (!dashboardUrl) {
+      return NextResponse.redirect(fallbackUrl(baseUrl, center.id, "payout_link_failed"));
+    }
+    destination = dashboardUrl;
   } else if (dashboardMode === "express") {
     const link = await createStripeExpressDashboardLoginLink({ accountId, tenantId: user.tenantId });
     if (!link.ok || !link.url) {

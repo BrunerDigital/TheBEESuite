@@ -36,7 +36,7 @@ import {
   hasSubsidyResponsibilityEvidence,
   parentVisibleBillingBalanceCents,
 } from "@/lib/parent-billing-visibility";
-import { applyFamilyBalancePaymentToOpenInvoices } from "@/lib/stripe-payment-application";
+import { applyAccountCreditToInvoice, applyFamilyBalancePaymentToOpenInvoices } from "@/lib/stripe-payment-application";
 import { currentlyEnrolledChildWhere, isCurrentlyEnrolledStatus } from "@/lib/enrollment-status";
 import { payAheadDescription, payAheadMonthCount, payAheadTotalCents } from "@/lib/pay-ahead";
 import {
@@ -50,6 +50,7 @@ import { offlinePaymentExternalId, offlinePaymentPaidAt, offlinePaymentRequestId
 import { withApiLogging } from "@/lib/request-response-logging";
 import { authorizeBillingActorForTarget } from "@/lib/billing-actor-authorization";
 import { retrySerialization } from "@/lib/retry-serialization";
+import { invoiceCreditReviewKey } from "@/lib/invoice-credit-review";
 export const runtime = "nodejs";
 
 type CurrentBillingUser = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
@@ -1415,6 +1416,127 @@ async function updateInvoice(user: CurrentBillingUser, body: Record<string, unkn
   return NextResponse.json({ ok: true, ...result });
 }
 
+async function applyExistingInvoiceCredit(user: CurrentBillingUser, body: Record<string, unknown>) {
+  const invoiceId = clean(body.invoiceId);
+  const familyId = clean(body.familyId);
+  const centerId = clean(body.centerId);
+  const expectedTotalCents = body.expectedInvoiceTotalCents;
+  const expectedBalanceCents = body.expectedAccountBalanceCents;
+  const expectedInvoiceReviewKey = clean(body.expectedInvoiceReviewKey);
+  if (!invoiceId || !familyId || !centerId || !Number.isSafeInteger(expectedTotalCents)
+    || Number(expectedTotalCents) <= 0 || !Number.isSafeInteger(expectedBalanceCents) || !expectedInvoiceReviewKey) {
+    return NextResponse.json({ ok: false, error: "Review the school, family, invoice and account balance before applying existing credit." }, { status: 400 });
+  }
+  if (!canAccessCenter(user, centerId)) {
+    return NextResponse.json({ ok: false, error: "You do not have access to this school." }, { status: 403 });
+  }
+  const center = await prisma.center.findFirst({
+    where: { id: centerId, organization: { tenantId: user.tenantId } }, select: { id: true },
+  });
+  if (!center) return NextResponse.json({ ok: false, error: "School not found." }, { status: 404 });
+  const access = await prisma.invoice.findFirst({
+    where: { id: invoiceId, billingAccount: { familyId, family: { centerId } } },
+    select: { billingAccountId: true },
+  });
+  if (!access) return NextResponse.json({ ok: false, error: "Invoice not found for the selected school and family." }, { status: 404 });
+  const target = { tenantId: user.tenantId, centerId, familyId, billingAccountId: access.billingAccountId };
+
+  const result = await retrySerialization(() => prisma.$transaction(async (tx) => {
+    // Use the same account-before-invoice lock order as payment claims and
+    // corrections. Recompute coverage while holding the account lock.
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "BillingAccount" WHERE "id" = ${target.billingAccountId} FOR UPDATE`);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR UPDATE`);
+    if (!await authorizeBillingActorForTarget(tx, user, target)) {
+      return { error: "You no longer have access to this invoice.", status: 403 };
+    }
+    const invoice = await tx.invoice.findUnique({
+      where: { id: invoiceId },
+      include: {
+        ledgerEntries: true,
+        items: { select: { id: true, description: true, amountCents: true, productId: true } },
+        billingAccount: { include: { family: true, payments: { where: { status: PaymentStatus.DRAFT } } } },
+      },
+    });
+    if (!invoice || invoice.billingAccountId !== target.billingAccountId
+      || invoice.billingAccount.family.id !== familyId || invoice.billingAccount.family.centerId !== centerId) {
+      return { error: "Invoice changed. Refresh and review it again.", status: 409 };
+    }
+    const marker = invoice.ledgerEntries.find((entry) => entry.sourceSystem === "bee_suite"
+      && entry.externalId === `account-credit:invoice:${invoice.id}`);
+    const fields = jsonObject(invoice.customFields);
+    if (clean(fields.kind) === "registration_fee_deposit" || clean(fields.checkoutPurpose) === "registration_fee_deposit"
+      || clean(fields.enrollmentId) || clean(fields.registrationSubmissionId)) {
+      return { error: "Registration invoices must be settled through their enrollment billing workflow.", status: 409 };
+    }
+    const allocation = jsonObject(marker?.metadata);
+    if (invoice.status === PaymentStatus.PAID && marker?.type === "account_credit_application"
+      && marker.amountCents === 0 && marker.paymentId === null
+      && allocation.accountCreditAppliedCents === invoice.totalCents
+      && allocation.invoiceTotalCents === invoice.totalCents
+      && allocation.stripeChargePrincipalCents === 0 && allocation.fullyCoveredByCredit === true) {
+      return { alreadyApplied: true, invoiceNumber: invoice.number, accountCreditAppliedCents: invoice.totalCents,
+        balanceCents: invoice.billingAccount.balanceCents };
+    }
+    if (invoice.totalCents !== expectedTotalCents || invoice.billingAccount.balanceCents !== expectedBalanceCents
+      || invoiceCreditReviewKey(invoice) !== expectedInvoiceReviewKey) {
+      return { error: "The invoice details or family balance changed. Refresh and review them before applying credit.", status: 409 };
+    }
+    // A new explicit allocation is restricted to a pristine, unpaid local
+    // invoice. Existing adjustments/allocations/provider activity need review.
+    if (invoice.status !== PaymentStatus.OPEN || !Number.isSafeInteger(invoice.totalCents) || invoice.totalCents <= 0) {
+      return { error: "Choose an open invoice with a positive amount before applying credit.", status: 409 };
+    }
+    if (invoice.billingAccount.payments.length > 0) {
+      return { error: "A payment or checkout is pending for this family. Let it finish or expire before applying credit.", status: 409 };
+    }
+    if (invoice.ledgerEntries.some((entry) => entry.paymentId)
+      || invoiceLedgerBalanceCents(invoice.ledgerEntries) !== invoice.totalCents) {
+      return { error: "This invoice has payment or adjustment activity requiring billing review before applying credit.", status: 409 };
+    }
+    if (invoice.sourceSystem?.toLowerCase().includes("stripe") || invoice.externalId?.startsWith("in_")
+      || typeof fields.stripeInvoiceId === "string") {
+      return { error: "This invoice is managed by Stripe. Use its provider billing workflow to settle it.", status: 409 };
+    }
+    if (marker || invoice.ledgerEntries.some((entry) => entry.type === "account_credit_application")) {
+      return { error: "This invoice already has credit-allocation activity that requires billing review.", status: 409 };
+    }
+    if (fields.responsibilitySeparation !== undefined
+      || (hasSubsidyResponsibilityEvidence(invoice.customFields)
+        && !invoiceResponsibilityReviewExempt(invoice.customFields, invoice.totalCents))) {
+      return { error: "Agency responsibility must be reviewed before applying household credit to this invoice.", status: 409 };
+    }
+    const restrictedActivity = await tx.ledgerEntry.findFirst({
+      where: { billingAccountId: target.billingAccountId, OR: [
+        { type: { in: [...AGENCY_LEDGER_ENTRY_TYPES] } }, { sourceSystem: AGENCY_LEDGER_SOURCE_SYSTEM },
+        { invoiceId: null, type: "refund", amountCents: { gt: 0 } },
+      ] },
+      select: { id: true },
+    });
+    if (restrictedActivity) {
+      return { error: "Agency activity or refunded household credit requires billing review before applying existing credit.", status: 409 };
+    }
+    const applied = await applyAccountCreditToInvoice(tx, { invoiceId });
+    if (!applied.applied) {
+      return { error: applied.reason === "insufficient_account_credit"
+        ? "Existing household credit does not fully cover this invoice. No credit or payment was created."
+        : "Existing credit could not be applied. Refresh the invoice and review its billing activity.", status: 409 };
+    }
+    await tx.auditLog.create({ data: {
+      tenantId: user.tenantId, centerId, userId: user.id,
+      action: "billing.invoice.existing_credit_applied", resource: "Invoice", resourceId: invoiceId,
+      metadata: { familyId, invoiceNumber: invoice.number, accountCreditAppliedCents: applied.accountCreditAppliedCents ?? invoice.totalCents,
+        previousStatus: PaymentStatus.OPEN, updatedStatus: PaymentStatus.PAID,
+        accountBalanceBeforeCents: invoice.billingAccount.balanceCents, accountBalanceAfterCents: invoice.billingAccount.balanceCents,
+        stripeChargePrincipalCents: 0, noStripePaymentSubmitted: true },
+    } });
+    await tx.center.update({ where: { id: centerId }, data: { updatedAt: new Date() } });
+    return { alreadyApplied: false, invoiceNumber: invoice.number, accountCreditAppliedCents: applied.accountCreditAppliedCents,
+      balanceCents: invoice.billingAccount.balanceCents };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+  if ("error" in result) return NextResponse.json({ ok: false, error: result.error }, { status: result.status });
+  return NextResponse.json({ ok: true, ...result, invoiceStatus: PaymentStatus.PAID, noStripePaymentSubmitted: true });
+}
+
 async function voidInvoice(user: CurrentBillingUser, body: Record<string, unknown>) {
   const invoiceId = clean(body.invoiceId) || clean(body.id);
   const reason = clean(body.reason).slice(0, 500);
@@ -1817,6 +1939,7 @@ async function POSTHandler(request: NextRequest) {
 
   if (mode === "single") return createSingleInvoice(user, body);
   if (mode === "payAhead") return createPayAheadInvoice(user, body);
+  if (mode === "applyExistingCredit") return applyExistingInvoiceCredit(user, body);
   if (mode === "batch") return createBatchInvoices(user, body);
   if (mode === "adjustment") return createLedgerAdjustment(user, body);
   if (mode === "agencyPayment") return createAgencyPayment(user, body);

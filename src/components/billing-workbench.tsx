@@ -9,6 +9,8 @@ import { useSchoolTimeZoneResolver } from "@/components/school-time-zone-context
 import { useUnsavedChangesGuard } from "@/components/use-unsaved-changes-guard";
 import { scheduleFocusedPortalControlReveal } from "@/lib/focused-portal-control";
 import { formatInvoiceDueDate } from "@/lib/invoice-due-date";
+import { availableAccountCreditCents } from "@/lib/account-credit-autopay";
+import { invoiceCreditReviewKey } from "@/lib/invoice-credit-review";
 import { directorPaymentProgressTitle, type DirectorPaymentProgress } from "@/lib/director-payment-progress";
 import { isConfirmedOfflinePaymentReceipt, readOfflinePaymentReceipt } from "@/lib/offline-payment-receipt";
 import { clearConfirmedOfflinePaymentOperation, getOrCreateOfflinePaymentOperation, readOfflinePaymentOperation, type OfflinePaymentOperationScope } from "@/lib/offline-payment-operation";
@@ -725,6 +727,10 @@ export function BillingWorkbench({ families, centers, products, tuitionPlans, cu
   const selectedEditableInvoice = effectiveInvoiceEditorId
     ? openInvoices.find((invoice) => invoice.id === effectiveInvoiceEditorId) ?? null
     : null;
+  const existingInvoiceCreditCents = availableAccountCreditCents({
+    balanceCents: familyBalanceCents,
+    openInvoiceTotalCents: openInvoices.reduce((sum, invoice) => sum + invoice.totalCents, 0),
+  });
   const activeInvoiceEditDraft = invoiceEditDraft?.invoiceId === selectedEditableInvoice?.id
     ? invoiceEditDraft
     : invoiceEditDraftFromInvoice(selectedEditableInvoice);
@@ -1788,6 +1794,33 @@ export function BillingWorkbench({ families, centers, products, tuitionPlans, cu
         ? ` Family balance ${deltaCents < 0 ? "reduced" : "increased"} by ${money(Math.abs(deltaCents))}.`
         : "";
       setStatusMessage(json?.updated === false ? "Invoice already matched those details." : `Invoice updated.${balanceMessage}`);
+      if (billingViewActive.current) router.refresh();
+    });
+  }
+
+  function submitExistingInvoiceCredit() {
+    if (!selectedFamily || !selectedEditableInvoice || pendingPaymentCount > 0 || invoiceDraftIsDirty) return;
+    if (!window.confirm(`Apply ${money(selectedEditableInvoice.totalCents)} in existing household credit to invoice ${selectedEditableInvoice.number} for ${billingContextDescription()}? This settles only this invoice and preserves the current ${money(familyBalanceCents)} family balance. No payment will be submitted.`)) return;
+    runBillingTransition(async () => {
+      setStatusMessage("");
+      setErrorMessage("");
+      const response = await fetch("/api/billing/invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "applyExistingCredit", invoiceId: selectedEditableInvoice.id,
+          familyId: selectedFamily.id, centerId,
+          expectedInvoiceTotalCents: selectedEditableInvoice.totalCents, expectedAccountBalanceCents: familyBalanceCents,
+          expectedInvoiceReviewKey: invoiceCreditReviewKey(selectedEditableInvoice) }),
+      });
+      const json = await response.json().catch(() => null) as { ok?: boolean; error?: string; invoiceNumber?: string } | null;
+      if (!response.ok || !json?.ok) {
+        setErrorMessage(json?.error || "Existing credit could not be applied. Refresh and review this invoice.");
+        return;
+      }
+      setInvoiceEditorId("");
+      setInvoiceEditDraft(null);
+      setInvoiceVoidReason("");
+      setStatusMessage(`Invoice ${json.invoiceNumber ?? selectedEditableInvoice.number} paid with existing household credit. Family balance unchanged; no payment submitted.`);
       if (billingViewActive.current) router.refresh();
     });
   }
@@ -2890,6 +2923,17 @@ export function BillingWorkbench({ families, centers, products, tuitionPlans, cu
                   <FilePenLine data-icon="inline-start" />
                   Save Invoice Changes
                 </Button>
+                {selectedEditableInvoice.totalCents > 0 && existingInvoiceCreditCents >= selectedEditableInvoice.totalCents ? (
+                  <div className="space-y-2 rounded-lg border bg-background/40 p-3">
+                    <p className="text-sm">Existing household credit can cover this invoice in full. Applying it marks this invoice paid and preserves the current family balance and payment history.</p>
+                    <Button type="button" variant="outline" disabled={isPending || pendingPaymentCount > 0 || invoiceDraftIsDirty} onClick={submitExistingInvoiceCredit}>
+                      <CheckCircle2 data-icon="inline-start" />
+                      Apply existing credit
+                    </Button>
+                    {pendingPaymentCount > 0 ? <p className="text-xs text-muted-foreground">Wait for the pending family payment to finish before allocating credit.</p> : null}
+                    {invoiceDraftIsDirty ? <p className="text-xs text-muted-foreground">Save or discard the invoice edits before allocating credit.</p> : null}
+                  </div>
+                ) : null}
                 <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
                   <div>
                     <Label htmlFor="invoice-void-reason">Void invoice</Label>

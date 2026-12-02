@@ -207,7 +207,7 @@ test("billing mutations surface interrupted requests with a reconciliation-safe 
   assert.ok(recoveryStart >= 0 && recoveryEnd > recoveryStart);
   const receiptRecovery = billing.slice(recoveryStart, recoveryEnd);
   const otherBillingActions = billing.slice(0, recoveryStart) + billing.slice(recoveryEnd);
-  assert.equal((otherBillingActions.match(/runBillingTransition\(async \(\) =>/g) ?? []).length, 11);
+  assert.equal((otherBillingActions.match(/runBillingTransition\(async \(\) =>/g) ?? []).length, 12);
   assert.equal((receiptRecovery.match(/runBillingTransition\(async \(\) =>/g) ?? []).length, 1);
   assert.match(receiptRecovery, /mode: "offlinePaymentReceipt"/);
   assert.match(receiptRecovery, /saved request identity is retained/);

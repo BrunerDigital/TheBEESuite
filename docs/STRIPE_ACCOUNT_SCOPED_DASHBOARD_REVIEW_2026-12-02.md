@@ -1,6 +1,6 @@
 # Account-specific Stripe Dashboard links
 
-Prepared December 2, 2026 from current origin/main bc13bd536486152f544c46ce864e825f86a0c831 in an isolated worktree. Local source only; no provider request, bank change, permission change or deployment is part of this patch.
+Prepared December 2, 2026 from current origin/main bc13bd536486152f544c46ce864e825f86a0c831 in an isolated worktree. Source review only; no provider request, bank change or permission change is part of this patch. Hosted source verification is tracked in [draft PR #548](https://github.com/BrunerDigital/TheBEESuite/pull/548).
 
 ## Problem and change
 
@@ -25,4 +25,4 @@ The school signs in to Stripe or completes Stripe's additional verification ther
 - Before release: review this patch with the independent owner-payout preservation candidate #537; neither replaces the other. Keep other staged flags, bank settings and access unchanged.
 - On an approved sandbox/scoped Full Dashboard school, verify signed-in and signed-out desktop/mobile handoffs request the intended account, Stripe authentication/verification remains enforced, unauthorized Stripe users cannot edit it, and switching BEE schools changes the requested account. Do not alter an actual bank merely to test navigation.
 
-Current state: local implementation; not pushed, merged, deployed or accepted in a school owner's real session.
+Implementation is available for source review in the draft PR. Actual school-owner acceptance and production release remain separate; this document does not claim either is complete.

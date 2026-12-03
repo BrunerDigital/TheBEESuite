@@ -8,10 +8,10 @@ export function checkoutFailureDiagnostics(payload: unknown) {
     "parameter_invalid_empty", "parameter_invalid_integer", "parameter_invalid_string_blank",
     "parameter_invalid_string_empty", "parameter_missing", "parameter_unknown",
     "resource_missing", "payment_method_unactivated", "payment_method_configuration_invalid",
-    "amount_too_small", "amount_too_large", "idempotency_key_in_use",
+    "amount_too_small", "amount_too_large", "idempotency_key_in_use", "email_invalid",
   ]);
   const fields = new Set([
-    "customer", "customer_email", "payment_method_configuration", "payment_method_types",
+    "customer", "customer_email", "email", "name", "payment_method_configuration", "payment_method_types",
     "payment_method_types[0]", "payment_method_options[us_bank_account][verification_method]",
     "allowed_payment_method_types", "allowed_payment_method_types[0]", "allowed_payment_method_types[1]",
     "payment_method_options[us_bank_account][financial_connections][permissions]",

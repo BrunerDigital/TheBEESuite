@@ -78,6 +78,26 @@ test("customer creation preserves provider ambiguity and same idempotency key", 
   } finally { globalThis.fetch = original; }
 });
 
+test("customer rejection logs allowlisted diagnosis without exposing billing contact or changing retry state", async () => {
+  const originalFetch = globalThis.fetch, originalError = console.error;
+  const logs: string[] = [];
+  console.error = value => { logs.push(String(value)); };
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: {
+    code: "email_invalid", param: "email", type: "invalid_request_error", message: "Invalid email payer@example.com, for cus_private",
+  } }), { status: 400 })) as typeof fetch;
+  try {
+    const result = await createStripeCustomer({ email: "payer@example.com", connectedAccountId: "acct_fake", credentials,
+      idempotencyKey: "fake-customer-claim" });
+    assert.equal(result.ok, false); assert.equal(result.providerStatus, 400); assert.equal(result.acceptanceUnknown, false);
+    assert.equal(logs.length, 1);
+    const log = JSON.parse(logs[0]);
+    assert.equal(log.context, "stripe.customer.provider_rejected");
+    assert.equal(log.metadata.category, "email_invalid"); assert.equal(log.metadata.filter, "email");
+    assert.equal(log.metadata.type, "invalid_request_error");
+    assert.doesNotMatch(logs[0], /payer@example|cus_private|acct_fake|sk_test|fake-customer-claim/);
+  } finally { globalThis.fetch = originalFetch; console.error = originalError; }
+});
+
 test("expiry requests expanded intent proof on its original connected account", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async (url, init) => {

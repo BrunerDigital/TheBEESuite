@@ -639,7 +639,17 @@ export function isEmail(value: string) {
 
 export function externalProviderEmail(value: string | null | undefined) {
   const email = clean(value);
-  return email && isEmail(email) && !appReviewReservedIdentityKind(email) ? email : null;
+  if (!email || email.length > 254 || !isEmail(email) || appReviewReservedIdentityKind(email)) return null;
+  const [local, domain] = email.split("@");
+  // Imported contact fields can contain a trailing comma or an address list.
+  // Never guess a replacement identity or send malformed optional email to a
+  // provider: hosted Checkout can collect the payer's email itself.
+  if (local.length > 64 || local.startsWith(".") || local.endsWith(".") || local.includes("..")
+    || !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)) return null;
+  const labels = domain.split(".");
+  if (!labels.every(label => label.length >= 1 && label.length <= 63
+    && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label))) return null;
+  return email;
 }
 
 export function uniqueEmails(values: string[]) {
@@ -1767,6 +1777,11 @@ export async function createStripeCustomer({
   const json = await response.json().catch(() => null) as { id?: string; error?: { message?: string } } | null;
 
   if (!response.ok || !json?.id?.startsWith("cus_")) {
+    logOperationalError("stripe.customer.provider_rejected", null, {
+      status: response.status >= 400 ? response.status : 502,
+      provider: "stripe",
+      ...checkoutFailureDiagnostics(json),
+    });
     return {
       ok: false,
       configured: true,

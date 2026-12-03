@@ -639,7 +639,12 @@ export function isEmail(value: string) {
 
 export function externalProviderEmail(value: string | null | undefined) {
   const email = clean(value);
-  if (!email || email.length > 254 || !isEmail(email) || appReviewReservedIdentityKind(email)) return null;
+  return email && isEmail(email) && !appReviewReservedIdentityKind(email) ? email : null;
+}
+
+export function stripeOptionalEmail(value: string | null | undefined) {
+  const email = externalProviderEmail(value);
+  if (!email || email.length > 254) return null;
   const [local, domain] = email.split("@");
   // Imported contact fields can contain a trailing comma or an address list.
   // Never guess a replacement identity or send malformed optional email to a
@@ -976,7 +981,7 @@ export async function createStripeCheckoutSession({
   }
 
   const fallbackPaymentMethodTypes = stripeCheckoutPaymentMethodTypes(paymentMethodCategory);
-  const providerCustomerEmail = externalProviderEmail(customerEmail);
+  const providerCustomerEmail = stripeOptionalEmail(customerEmail);
   type CheckoutPaymentMethodMode = "configuration" | "payment_method_types" | "dynamic" | "link_wallet_v1";
 
   function buildBody(paymentMethodMode: CheckoutPaymentMethodMode) {
@@ -1295,7 +1300,7 @@ export async function createStripeOffSessionPaymentIntent({
   }
 
   const description = `${centerName ? `${centerName} ` : ""}invoice ${invoiceNumber} ${clean(descriptionLabel) || "saved-method payment"}`;
-  const providerCustomerEmail = externalProviderEmail(customerEmail);
+  const providerCustomerEmail = stripeOptionalEmail(customerEmail);
   const body = new URLSearchParams({
     amount: String(amountCents),
     currency: "usd",
@@ -1609,7 +1614,7 @@ export async function createStripeTerminalPaymentIntent({
   if (applicationFeeError) {
     return { ok: false, configured: true, provider: "stripe", error: applicationFeeError };
   }
-  const providerCustomerEmail = externalProviderEmail(customerEmail);
+  const providerCustomerEmail = stripeOptionalEmail(customerEmail);
   const body = new URLSearchParams({
     amount: String(amountCents),
     currency: "usd",
@@ -1758,7 +1763,7 @@ export async function createStripeCustomer({
   }
 
   const body = new URLSearchParams();
-  const providerCustomerEmail = externalProviderEmail(email);
+  const providerCustomerEmail = stripeOptionalEmail(email);
   if (providerCustomerEmail) body.set("email", providerCustomerEmail);
   if (name) body.set("name", name);
   Object.entries(externalProviderMetadata(metadata)).forEach(([key, value]) => {
@@ -2306,7 +2311,7 @@ export async function createStripeSetupCheckoutSession({
 
   const paymentMethodConfigurationId = getStripePaymentMethodConfigurationId(paymentMethodCategory);
   const fallbackPaymentMethodTypes = stripeSetupPaymentMethodTypes(paymentMethodCategory);
-  const providerCustomerEmail = externalProviderEmail(customerEmail);
+  const providerCustomerEmail = stripeOptionalEmail(customerEmail);
 
   type SetupPaymentMethodMode = "configuration" | "payment_method_types" | "dynamic";
 

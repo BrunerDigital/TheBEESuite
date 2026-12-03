@@ -1850,10 +1850,11 @@ test("ordinary operations cannot mutate or directly email reserved App Review id
   assert.match(integrations, /reply_to: providerReplyTo \? \{ email: providerReplyTo \} : undefined/);
   assert.match(integrations, /skipped: true,[\s\S]*\.\.\.recipientCounts/);
   assert.ok(
-    (integrations.match(/externalProviderEmail\(customerEmail\)/g) ?? []).length >= 4,
+    (integrations.match(/stripeOptionalEmail\(customerEmail\)/g) ?? []).length >= 4,
     "Stripe-managed customer and receipt email fields must use the reserved-identity filter",
   );
-  assert.match(integrations, /createStripeCustomer[\s\S]*externalProviderEmail\(email\)/);
+  assert.match(integrations, /createStripeCustomer[\s\S]*stripeOptionalEmail\(email\)/);
+  assert.match(integrations, /function stripeOptionalEmail[\s\S]*externalProviderEmail\(value\)/);
   assert.match(
     integrations,
     /createStripeCustomer[\s\S]*externalProviderMetadata\(metadata\)[\s\S]*fetch\("https:\/\/api\.stripe\.com\/v1\/customers"/,

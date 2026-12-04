@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { PaymentStatus, UserRole, type Prisma } from "@prisma/client";
 import { startInvoiceCheckout } from "@/lib/invoice-checkout-service";
 import { INVOICE_CHECKOUT_RETRY_MS, invoiceCheckoutAttemptMatches, invoiceCheckoutRequestDigest, invoiceCheckoutTenant } from "@/lib/invoice-checkout-attempt";
@@ -450,4 +451,54 @@ test("credit appearing after preflight stops gross checkout under the serialized
   assert.ok(f.events.includes("account-lock"));
   assert.equal(f.state.payments.length, 0);
   assert.equal(f.customerCalls.length, 0); assert.equal(f.checkoutCalls.length, 0);
+});
+
+
+test("verified rejected customer recovery is limited to the existing pre-session draft and one stable key", async () => {
+  const f = fixture();
+  f.base.customer.email = "parent.example.invalid";
+  const conflicted = await startInvoiceCheckout({ ...f.base, submitCustomer: async () =>
+    ({ ok: false, configured: true, provider: "stripe", providerStatus: 400, acceptanceUnknown: true }) });
+  assert.equal(conflicted.statusCode, 503);
+  const original = clone(f.state.payments[0]);
+  const { tenantId, connectedAccountId } = f.base.topology;
+  const originalKey = "invoice-customer:" + createHash("sha256")
+    .update(JSON.stringify([tenantId, f.base.billingAccountId, connectedAccountId])).digest("hex");
+  f.setClock(new Date(instant.getTime() + INVOICE_CHECKOUT_RETRY_MS + 1000));
+  const keyName = "STRIPE_VERIFIED_EMAIL_REJECTED_DRAFT";
+  const prior = process.env[keyName];
+  try {
+    process.env[keyName] = `different-id:${originalKey}`;
+    assert.equal((await startInvoiceCheckout(f.base)).statusCode, 409);
+    assert.equal(f.customerCalls.length, 0);
+    process.env[keyName] = `${original.id}:${originalKey}`;
+    f.state.payments[0].customFields.stripePaymentIntentId = "pi_existing";
+    assert.equal((await startInvoiceCheckout(f.base)).statusCode, 409);
+    delete f.state.payments[0].customFields.stripePaymentIntentId;
+    const keys: (string | null | undefined)[] = [];
+    const transient = await startInvoiceCheckout({ ...f.base, submitCustomer: async args => {
+      keys.push(args.idempotencyKey);
+      return { ok: false, configured: true, provider: "stripe", providerStatus: 503, acceptanceUnknown: true };
+    } });
+    assert.equal(transient.statusCode, 503);
+    assert.equal(f.checkoutCalls.length, 0);
+    assert.deepEqual(keys, Array(2).fill(originalKey + ":verified-email-recovery-v1"));
+    const recoveryClock = new Date(instant.getTime() + INVOICE_CHECKOUT_RETRY_MS + 1000);
+    f.setClock(new Date(recoveryClock.getTime() + INVOICE_CHECKOUT_RETRY_MS));
+    assert.equal((await startInvoiceCheckout(f.base)).statusCode, 409);
+    assert.equal(f.customerCalls.length, 0);
+    f.setClock(recoveryClock);
+    delete process.env[keyName];
+    assert.equal((await startInvoiceCheckout(f.base)).statusCode, 409);
+    assert.equal(f.customerCalls.length, 0);
+    process.env[keyName] = `${original.id}:${originalKey}`;
+    const result = await startInvoiceCheckout(f.base);
+    assert.equal(result.ok, true);
+    assert.equal(result.paymentId, original.id);
+    assert.equal(f.state.payments.length, 1);
+    assert.equal(f.customerCalls[0].idempotencyKey, keys[0]);
+    assert.equal(f.checkoutCalls[0].idempotencyKey, "checkout:" + original.id);
+  } finally {
+    if (prior === undefined) delete process.env[keyName]; else process.env[keyName] = prior;
+  }
 });

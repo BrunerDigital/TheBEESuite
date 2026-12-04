@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { INSTANT_BANK_CHECKOUT_UNAVAILABLE_MESSAGE } from "@/lib/parent-payment-errors";
 import { PaymentStatus, Prisma, type PrismaClient } from "@prisma/client";
 import { activeStripeCheckoutPaymentSummary, isActiveStripeCheckoutPayment, jsonRecord } from "@/lib/billing-guardrails";
-import { createStripeCheckoutSession, createStripeCustomer, type IntegrationSendResult } from "@/lib/integrations";
+import { createStripeCheckoutSession, createStripeCustomer, stripeOptionalEmail, type IntegrationSendResult } from "@/lib/integrations";
 import { createStripePaymentClaim, reconcileIdempotentStripeSubmission, stripePaymentClaimConflict } from "@/lib/stripe-payment-claims";
 import { resolveStripeCheckoutDraftBlocker } from "@/lib/stripe-checkout-drafts";
 import { stripeCustomerCustomFieldPatch, stripeCustomerIdForAccount } from "@/lib/stripe-customer-scope";
@@ -57,6 +57,23 @@ export async function startInvoiceCheckout(input: {
   request.metadata = { ...request.metadata, stripeCustomerId: "", billingAccountId, accountCreditAppliedCents: "0" };
   const preparation = invoiceCheckoutPreparation({ topology, billingAccountId, invoiceId, request, customer, keyPrefix, now: now() });
   const reject = (paymentId?: string, error = pendingMessage): CheckoutResult => ({ ok: false, statusCode: 409, error, paymentId });
+  const customerKey = `invoice-customer:${createHash("sha256").update(JSON.stringify([topology.tenantId, billingAccountId, topology.connectedAccountId])).digest("hex")}`;
+  // Set only for an individually reconciled live Stripe email_invalid request.
+  // A generic idempotency conflict is not evidence that no object was created.
+  const recoveryRequested = (id: string) => Boolean(topology.connectedAccountId
+    && customer.email?.trim() && !stripeOptionalEmail(customer.email)
+    && process.env.STRIPE_VERIFIED_EMAIL_REJECTED_DRAFT === `${id}:${customerKey}`);
+  const recoverableDraft = (candidate: { id: string; externalIdPlaceholder: string | null; customFields: unknown }) => {
+    const saved = jsonRecord(candidate.customFields);
+    const snapshot = jsonRecord(saved.checkoutPreparationV1);
+    return recoveryRequested(candidate.id) && candidate.externalIdPlaceholder === "checkout_session_pending"
+      && saved.stripeConnectedAccountId === topology.connectedAccountId
+      && saved.status === "checkout_submission_unknown" && typeof saved.submissionStateUnknownAt === "string"
+      && !saved.verifiedStripeEmailRecoveryV1 && !saved.checkoutAttemptV1 && !saved.stripeCustomerId
+      && !saved.stripeCheckoutSessionId && !saved.stripePaymentIntentId
+      && typeof snapshot.startedAt === "string"
+      && invoiceCheckoutAttemptMatches(snapshot, preparation, new Date(snapshot.startedAt));
+  };
   const pending = (paymentId: string): CheckoutResult => ({ ...reject(paymentId), statusCode: 503, status: "confirmation_pending" });
   const active = await database.payment.findMany({ where: { billingAccountId, provider: { in: ["stripe", "stripe_terminal"] }, status: PaymentStatus.DRAFT },
     select: { id: true, amountCents: true, status: true, provider: true, externalIdPlaceholder: true, customFields: true }, orderBy: { id: "asc" } });
@@ -129,10 +146,33 @@ export async function startInvoiceCheckout(input: {
     if (resolution.blocked) return { ...reject(existing.id, resolution.message || pendingMessage), pendingPayment: resolution.pendingPayment };
     existing = null;
   }
-  if (existing && !invoiceCheckoutAttemptMatches(jsonRecord(existing.customFields).checkoutPreparationV1, preparation, now())) return reject(existing.id);
+  const recoverExisting = Boolean(existing && recoverableDraft(existing));
+  if (existing && !recoverExisting && !invoiceCheckoutAttemptMatches(jsonRecord(existing.customFields).checkoutPreparationV1, preparation, now())) return reject(existing.id);
   const claimed = await claim(existing?.id ?? null);
   if (!claimed.created) return reject(claimed.blockingPaymentId ?? undefined);
-  const payment = claimed.payment;
+  let payment = claimed.payment;
+  if (recoverExisting) {
+    const draftId = payment.id;
+    const recovered = await retrySerialization(() => database.$transaction(async tx => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "BillingAccount" WHERE "id" = ${billingAccountId} FOR UPDATE`);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Payment" WHERE "id" = ${draftId} FOR UPDATE`);
+      const fresh = await tx.payment.findUnique({ where: { id: draftId } });
+      if (!fresh || fresh.status !== PaymentStatus.DRAFT || fresh.billingAccountId !== billingAccountId || !await authorizeClaim(tx)) return null;
+      const saved = jsonRecord(fresh.customFields);
+      if (saved.verifiedStripeEmailRecoveryV1) return fresh;
+      if (!recoverableDraft(fresh)) return null;
+      const account = await tx.billingAccount.findUnique({ where: { id: billingAccountId }, select: { customFields: true } });
+      if (!account || stripeCustomerIdForAccount(account.customFields, topology.connectedAccountId)) return null;
+      // No Checkout was submitted: the service persists checkoutAttemptV1
+      // before its first Session request. Preserve the Payment ID and Session
+      // key, and grant only one bounded recovery window for this draft.
+      return tx.payment.update({ where: { id: draftId }, data: { customFields: jsonInput({ ...saved,
+        checkoutPreparationV1: { ...preparation }, verifiedStripeEmailRecoveryV1: { originalPreparation: jsonRecord(saved.checkoutPreparationV1) },
+      }) } });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+    if (!recovered) return reject(draftId);
+    payment = recovered;
+  }
   if (!invoiceCheckoutAttemptMatches(jsonRecord(payment.customFields).checkoutPreparationV1, preparation, now())) return reject(payment.id);
   const originalPreparation = jsonRecord(jsonRecord(payment.customFields).checkoutPreparationV1);
   let expectedAttempt: InvoiceCheckoutAttempt | null = null;
@@ -166,8 +206,10 @@ export async function startInvoiceCheckout(input: {
     if (!(await claim(payment.id)).created) return reject(payment.id);
     // Both routes use identical account-level customer parameters and keys, not
     // the signed-link recipient or request-specific source.
-    const customerKey = `invoice-customer:${createHash("sha256").update(JSON.stringify([topology.tenantId, billingAccountId, topology.connectedAccountId])).digest("hex")}`;
-    const response = await reconcileIdempotentStripeSubmission(() => submitCustomer({ ...customer, idempotencyKey: customerKey }));
+    const recoveringCustomer = Boolean(jsonRecord(payment.customFields).verifiedStripeEmailRecoveryV1);
+    if (recoveringCustomer && !recoveryRequested(payment.id)) return reject(payment.id);
+    const idempotencyKey = recoveringCustomer ? `${customerKey}:verified-email-recovery-v1` : customerKey;
+    const response = await reconcileIdempotentStripeSubmission(() => submitCustomer({ ...customer, idempotencyKey }));
     if (!response.resolved) { await markUnknown(); return pending(payment.id); }
     if (!response.value.ok) {
       const failed = await withDraft(async (tx, fresh) => {

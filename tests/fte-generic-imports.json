@@ -947,6 +947,7 @@
     "matchStripeWebhookSecret"
   ],
   "@/lib/stripe-payment-application": [
+    "applyAccountCreditToInvoice",
     "applyFamilyBalancePaymentToOpenInvoices",
     "applySucceededStripeFamilyBalancePayment",
     "applySucceededStripeInvoicePayment",

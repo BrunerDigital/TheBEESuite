@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, ChevronDown, Mail, ShieldCheck, TriangleAlert } from "lucide-react";
+import { ArrowRight, CalendarDays, ChevronDown, Mail, ShieldCheck, TriangleAlert } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -87,6 +87,10 @@ export default function SupportPage() {
                   <Mail data-icon="inline-start" />
                   support@thebeesuite.io
                 </Button>
+                <Button variant="outline" className="border-white/15 bg-white/[0.04] text-white hover:bg-white/10" nativeButton={false} render={<Link href="/schedule" />}>
+                  <CalendarDays data-icon="inline-start" />
+                  Schedule Onboarding or Support
+                </Button>
                 <Button variant="outline" className="border-white/15 bg-white/[0.04] text-white hover:bg-white/10" nativeButton={false} render={<Link href="/login" />}>
                   Choose Your Sign-in Page
                   <ArrowRight data-icon="inline-end" />
@@ -104,6 +108,7 @@ export default function SupportPage() {
                 </CardHeader>
                 <CardContent className="space-y-3 text-sm leading-6 text-slate-300">
                   <p>Email: <a className="font-semibold text-amber-200 underline-offset-4 hover:underline" href="mailto:support@thebeesuite.io">support@thebeesuite.io</a></p>
+                  <p><Link className="font-semibold text-amber-200 underline underline-offset-4" href="/schedule">Arrange onboarding, platform support, or team training</Link> with the BEE Suite team.</p>
                   <p><Link className="font-semibold text-amber-200 underline" href="/mobile-apps#support">Prepare a mobile-app support report</Link> with your school, role, device, version, and operational impact.</p>
                   <p>Include your name, school, the email you use to log in, the page you were on, and a screenshot when it is safe to share one. Describe the affected family record without including sensitive details.</p>
                   <p>Include your role, school or company, login email, page, time, steps taken, and a safe screenshot. Families can start account deletion from Parent Portal → Family → Profile &amp; Security → Privacy and Account Deletion.</p>

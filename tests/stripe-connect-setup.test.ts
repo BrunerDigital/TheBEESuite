@@ -674,6 +674,57 @@ test("Stripe account links use the update flow after an account has completed on
   }
 });
 
+test("Stripe retries only an explicit update-type rejection with a scoped onboarding link", async () => {
+  const originalFetch = globalThis.fetch;
+  const accountId = "acct_stripe_managed";
+  const refreshUrl = "https://thebeesuite.io/api/billing/connect/refresh?centerId=center_123";
+  const returnUrl = "https://thebeesuite.io/billing-settings?center=center_123";
+  const unsupported = 'Error: You cannot create `account_update` type Account Links for this account. Valid types for this account are ["account_onboarding"].';
+  try {
+    for (const [status, message, expected] of [
+      [400, unsupported, ["account_update", "account_onboarding"]],
+      [400, "The specified return URL could not be verified.", ["account_update"]],
+      [403, unsupported, ["account_update"]],
+    ] as const) {
+      const calls: string[] = [];
+      globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).startsWith(`https://api.stripe.com/v2/core/accounts/${accountId}?`)) {
+          return Response.json({
+            id: accountId,
+            livemode: false,
+            details_submitted: true,
+            configuration: { merchant: {} },
+          });
+        }
+        assert.equal(String(url), "https://api.stripe.com/v2/core/account_links");
+        assert.equal(init?.method, "POST");
+        const body = JSON.parse(String(init?.body));
+        const useCase = body.use_case.type as string;
+        calls.push(useCase);
+        assert.equal(body.account, accountId);
+        assert.deepEqual(body.use_case[useCase], {
+          configurations: ["merchant"],
+          collection_options: { fields: "eventually_due", future_requirements: "include" },
+          refresh_url: refreshUrl,
+          return_url: returnUrl,
+        });
+        return useCase === "account_update"
+          ? Response.json({ error: { message } }, { status })
+          : Response.json({ url: "https://connect.stripe.com/setup/fixture" });
+      }) as typeof fetch;
+      const result = await createStripeAccountLink({
+        accountId, refreshUrl, returnUrl, credentials: { STRIPE_SECRET_KEY: "sk_test_fixture" },
+      });
+      assert.deepEqual(calls, expected);
+      if (expected.length === 2) assert.equal(result.url, "https://connect.stripe.com/setup/fixture");
+      else assert.equal(result.providerStatus, status);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 test("Stripe payout bank lookup selects the default USD account for location confirmation", async () => {
   const originalFetch = globalThis.fetch;
   let requestedUrl = "";
